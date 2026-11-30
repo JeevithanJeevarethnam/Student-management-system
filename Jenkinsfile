@@ -38,6 +38,35 @@ pipeline {
                 sh 'docker compose build'
             }
         }
+        stage('Push Images to Docker Hub') {
+    steps {
+        withCredentials([usernamePassword(
+            credentialsId: 'docker-hub-creds',
+            usernameVariable: 'DOCKER_USER',
+            passwordVariable: 'DOCKER_TOKEN'
+        )]) {
+            sh '''
+                set +x
+                export DOCKER_CONFIG="$(mktemp -d)"
+                trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
+                printf '%s' "$DOCKER_TOKEN" | docker login \
+                    -u "$DOCKER_USER" --password-stdin
+
+                docker tag student-management-system-frontend:latest \
+                    $DOCKER_USER/student-frontend:latest
+
+                docker tag student-management-system-backend:latest \
+                    $DOCKER_USER/student-backend:latest
+
+                docker push $DOCKER_USER/student-frontend:latest
+                docker push $DOCKER_USER/student-backend:latest
+
+                docker logout
+            '''
+        }
+    }
+}
 
         stage('Deploy Application') {
             steps {
