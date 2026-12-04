@@ -30,7 +30,7 @@ pipeline {
         stage('Validate Configuration') {
             steps {
                 withCredentials([string(
-                    credentialsId: 'student-jwt-secret',
+                    credentialsId: 'Student-jwt-secret',
                     variable: 'JWT_SECRET'
                 )]) {
                     sh 'docker compose config -q'
