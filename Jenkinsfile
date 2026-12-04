@@ -7,8 +7,7 @@ pipeline {
     }
 
     environment {
-        COMPOSE_PROJECT_NAME = 'student-management-system'
-        JWT_SECRET = credentials('student-jwt-secret')
+        PATH = "/opt/homebrew/bin:/usr/local/bin:/Applications/Docker.app/Contents/Resources/bin:${env.PATH}"
     }
 
     stages {
@@ -24,74 +23,66 @@ pipeline {
                 sh 'docker --version'
                 sh 'docker compose version'
                 sh 'docker info'
+                sh 'docker buildx version'
             }
         }
 
         stage('Validate Configuration') {
             steps {
-                sh 'docker compose config -q'
+                withCredentials([string(
+                    credentialsId: 'student-jwt-secret',
+                    variable: 'JWT_SECRET'
+                )]) {
+                    sh 'docker compose config -q'
+                }
             }
         }
 
-        stage('Build Docker Images') {
+        stage('Build and Push Docker Images') {
             steps {
-                sh 'docker compose build'
-            }
-        }
-        stage('Push Images to Docker Hub') {
-    steps {
-        withCredentials([usernamePassword(
-            credentialsId: 'docker-hub-creds',
-            usernameVariable: 'DOCKER_USER',
-            passwordVariable: 'DOCKER_TOKEN'
-        )]) {
-            sh '''
-                set +x
-                export DOCKER_CONFIG="$(mktemp -d)"
-                trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+                withCredentials([usernamePassword(
+                    credentialsId: 'docker-hub-creds',
+                    usernameVariable: 'DOCKER_USER',
+                    passwordVariable: 'DOCKER_TOKEN'
+                )]) {
+                    sh '''
+                        set +x
 
-                printf '%s' "$DOCKER_TOKEN" | docker login \
-                    -u "$DOCKER_USER" --password-stdin
+                        printf '%s' "$DOCKER_TOKEN" | docker login \
+                            -u "$DOCKER_USER" --password-stdin
 
-                docker tag student-management-system-frontend:latest \
-                    $DOCKER_USER/student-frontend:latest
+                        trap 'docker logout' EXIT
 
-                docker tag student-management-system-backend:latest \
-                    $DOCKER_USER/student-backend:latest
+                        docker buildx build \
+                            --builder student-builder \
+                            --platform linux/amd64,linux/arm64 \
+                            -t "$DOCKER_USER/student-frontend:latest" \
+                            --push ./frontend
 
-                docker push $DOCKER_USER/student-frontend:latest
-                docker push $DOCKER_USER/student-backend:latest
+                        docker buildx build \
+                            --builder student-builder \
+                            --platform linux/amd64,linux/arm64 \
+                            -t "$DOCKER_USER/student-backend:latest" \
+                            --push ./backend
 
-                docker logout
-            '''
-        }
-    }
-}
+                        docker buildx imagetools inspect \
+                            "$DOCKER_USER/student-frontend:latest"
 
-        stage('Deploy Application') {
-            steps {
-                sh 'docker compose up -d --no-build --wait --wait-timeout 180'
-            }
-        }
-
-        stage('Health Check') {
-            steps {
-                sh '''
-                    curl -fsS --max-time 10 http://localhost:5001/api/health
-                    curl -fsS --max-time 10 http://localhost:5173/ > /dev/null
-                    docker compose ps
-                '''
+                        docker buildx imagetools inspect \
+                            "$DOCKER_USER/student-backend:latest"
+                    '''
+                }
             }
         }
     }
 
     post {
         success {
-            echo 'Student Management System deployed successfully!'
+            echo 'CI build and Docker Hub publishing successful!'
         }
 
         failure {
-            echo 'CI/CD pipeline failed. Check console output.'
+            echo 'Pipeline failed. Check console output.'
         }
     }
 }
