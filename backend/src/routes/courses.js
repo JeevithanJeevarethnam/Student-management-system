@@ -1,0 +1,15 @@
+import { Router } from 'express';
+import { authenticate, authorize } from '../middleware/auth.js';
+import * as c from '../controllers/courseController.js';
+const router = Router();
+router.use(authenticate, authorize('admin', 'staff'));
+router.get('/', c.list);
+router.get('/:id', c.get);
+router.get('/:id/capacity', c.capacity);
+router.get('/:id/students', c.students);
+router.post('/', authorize('admin'), c.create);
+router.put('/:id', authorize('admin'), c.update);
+router.delete('/:id', authorize('admin'), c.remove);
+router.post('/:id/students', authorize('admin'), c.enroll);
+router.delete('/:id/students/:studentId', authorize('admin'), c.unenroll);
+export default router;

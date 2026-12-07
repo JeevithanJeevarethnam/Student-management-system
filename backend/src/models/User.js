@@ -20,6 +20,7 @@ const userSchema = new mongoose.Schema(
       enum: ['admin', 'staff'],
       default: 'staff',
     },
+    isActive: { type: Boolean, default: true },
   },
   { timestamps: true }
 );
