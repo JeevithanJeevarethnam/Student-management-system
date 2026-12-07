@@ -1,5 +1,8 @@
 pipeline {
     agent any
+    tools {
+    nodejs 'Node20'
+}
     options { skipDefaultCheckout(); disableConcurrentBuilds(); timestamps() }
     stages {
         stage('Checkout') {
