@@ -35,7 +35,7 @@ export function setupNavbar({ onOpenLogin, onNavigate }) {
       
       const roleLabel = authState.user.role || 'staff';
       authNavActions.innerHTML = `
-        <div class="user-badge" title="Logged in as ${authState.user.username}">
+        <div class="user-badge" title="Logged in as ${escapeHtml(authState.user.username)}">
           <span class="user-avatar">👤</span>
           <span class="user-name">${escapeHtml(authState.user.username)}</span>
           <span class="user-role-pill">${escapeHtml(roleLabel)}</span>

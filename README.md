@@ -1,348 +1,38 @@
 # Student Management System
 
-A full-stack, containerized Student Management System built with a Vanilla JavaScript + Vite frontend, a Node.js + Express REST API backend, and a MongoDB database. Designed for high performance, reliability, and containerized deployment using Docker and Docker Compose.
+Vanilla JavaScript/Vite, Express 5 and MongoDB. The frontend is served by Nginx, which proxies `/api/` to `backend:5000`. The current frontend student directory still uses mock data; it has not been switched to the API. See `backend/COURSE_API.md`, `backend/DASHBOARD_API.md`, `backend/USER_API.md`, and `backend/SECURITY_TESTING.md` for API contracts and known limitations.
 
----
+## Local setup
 
-## 1. Project Overview
+Install Node.js 20, Docker with Compose and Buildx. Copy `.env.example` to `.env`, replace `JWT_SECRET` with a random secret of at least 32 characters, and keep `.env` private. Run `docker compose up -d --build`. Frontend is at `http://localhost:5173`, direct backend at `http://localhost:5001`, and MongoDB binds to loopback port 27017. Health is available at `/api/health` through either HTTP service and returns 503 when MongoDB is disconnected. Stop services with `docker compose down` (do not add `-v`; that removes persistent data).
 
-The **Student Management System** streamlines academic administrative workflows including student enrollment, record filtering, searching, profile management, and role-based staff authentication. The project has completed Phase 1 (Core Architecture), Phase 2 (Frontend Client & Responsive Interface), and Phase 3 (DevOps Implementation & Containerization).
+The local Compose MongoDB service is standalone and unauthenticated, for development only. Enrollment, student deletion, and user administration use transactions and require a replica set or sharded cluster. Configure a replica set before testing those operations. The named `mongodb_data` volume is retained by Compose; backing it up and planning migration is essential.
 
----
+For Vite development, install dependencies with `npm ci` in both `backend` and `frontend`, configure `backend/.env` from its example, then run `npm run dev` in each directory. Ensure `MONGODB_URI` points to the intended database. The API client defaults to `http://localhost:5000` in Vite development and same-origin `/api` in production; `VITE_API_URL` can override it.
 
-## 2. Technology Stack
+## Testing and CI
 
-- **Frontend**:
-  - Vanilla JavaScript (ES Modules)
-  - Vite Bundler
-  - HTML5 & Responsive CSS3
-  - Nginx 1.27 Alpine (Production Web Server & Reverse Proxy)
-- **Backend**:
-  - Node.js (v20 Alpine)
-  - Express.js (v5)
-  - JSON Web Tokens (JWT) for stateless authentication
-  - bcryptjs for password hashing
-  - Mongoose (v8) ODM
-- **Database**:
-  - MongoDB 7 (Official Alpine/Linux Image)
-  - Named Docker Volume for persistent storage
-- **Containerization & DevOps**:
-  - Docker Multi-Stage Builds
-  - Docker Compose v2/v5 specification
-  - Custom isolated Docker bridge network
-  - Automated health check probes
+From `backend`, run `npm ci` and `npm test` or `npm run coverage`. Tests require an isolated local replica set named `rs0`, default port 27018; they create and remove only a randomly named test database. Setup details are in `backend/SECURITY_TESTING.md`. From `frontend`, run `npm ci` and `npm run build`.
 
----
+Jenkins stages run checkout, environment checks, dependency installation, backend tests, production dependency audits, frontend build, Compose validation, multi-architecture builds, image publishing, and the disabled deployment stage. Test failures and failed audits stop subsequent stages. The test stage launches a disposable MongoDB container on a dynamically allocated loopback port and removes that container on exit; it never touches the application volume. Production dependency audits use `npm audit --omit=dev --audit-level=moderate`; review development dependencies separately with `npm audit`.
 
-## 3. Architecture Overview
+The agent needs Node.js 20, npm, Git, shell utilities, a running Docker daemon, Compose v2+, Buildx with a bootstrapped builder supporting `linux/amd64` and `linux/arm64` (native builders or registered QEMU/binfmt), network access to npm and Docker Hub, and permission to run containers. Configure Jenkins credentials `docker-hub-creds` (username/password or access token) and `Student-jwt-secret` (secret text, at least 32 characters). Multi-platform images are published under the Docker Hub credential username as `student-backend:<full-git-sha>` and `student-frontend:<full-git-sha>`; no mutable `latest` tag is published. Jenkins requires exclusive or trusted agents because build jobs can use the Docker daemon and see environment variables.
 
-In production, client browsers connect directly to the Nginx frontend container on the published port (`http://localhost:5173`). Nginx serves static production assets and transparently reverse-proxies all `/api/*` requests internally to the Express backend container (`http://backend:5000`). The backend handles business authentication and connects to the isolated MongoDB database container (`mongodb://mongodb:27017`).
+## Production configuration and future Azure deployment
 
-### Container Communication Diagram
+Deployment is intentionally disabled in Jenkins. Before enabling it, provision an Azure VM and networking using reviewed Terraform configuration, secure state storage, an identity/service principal and its least-privilege access, a deployment target and credentials, DNS/TLS, backup and restore procedures, monitoring, and a tested deployment/smoke-test workflow. No Terraform infrastructure or Azure credentials are configured here. Restrict VM firewall access, terminate HTTPS, and avoid exposing the backend port publicly. The production Compose file preserves the host ports for compatibility; bind or firewall them appropriately.
 
-```
-User Browser
-    │
-    │ HTTP Requests (Port 5173)
-    ▼
-┌────────────────────────────────────────────────────────┐
-│  Frontend Container (student-frontend)                 │
-│  - Nginx 1.27 Alpine (Port 80)                        │
-│  - Static SPA Web Root: /usr/share/nginx/html          │
-│  - Reverse Proxy: /api/* ──► http://backend:5000       │
-└───────────────────────────┬────────────────────────────┘
-                            │
-                            │ Internal Docker Bridge Network (student-network)
-                            ▼
-┌────────────────────────────────────────────────────────┐
-│  Backend Container (student-backend)                   │
-│  - Node.js 20 Alpine / Express API (Port 5000)         │
-│  - Health Endpoint: /api/health                        │
-│  - Auth Endpoints: /api/auth/register, /api/auth/login │
-└───────────────────────────┬────────────────────────────┘
-                            │
-                            │ Mongoose TCP Connection (Port 27017)
-                            ▼
-┌────────────────────────────────────────────────────────┐
-│  Database Container (student-mongodb)                  │
-│  - MongoDB 7 Community Edition                         │
-│  - Host Port: 27017:27017                              │
-└───────────────────────────┬────────────────────────────┘
-                            │
-                            ▼
-┌────────────────────────────────────────────────────────┐
-│  Persistent Docker Named Volume                        │
-│  - Volume Name: mongodb_data (Mount: /data/db)         │
-└────────────────────────────────────────────────────────┘
-```
+For production, provide `DOCKER_IMAGE_NAMESPACE`, a verified immutable `IMAGE_TAG`, `CLIENT_URL`, `JWT_SECRET`, `MONGO_INITDB_ROOT_USERNAME`, `MONGO_INITDB_ROOT_PASSWORD`, and an authenticated `MONGODB_URI` (URL-encode credentials and include the correct `authSource`). Store them in a protected secret manager or restricted environment file; Compose environment variables can be visible to Docker administrators. The MongoDB container is not published on a host port, and its isolated internal network is shared only with the backend. Provision an application database user with minimum required permissions instead of using the root account in the URI.
 
----
+The production Compose MongoDB service enables authentication on a **new** data directory using the root initialization variables. Those variables do not create or change users in an existing `mongodb_data` volume. Back up existing data and perform a reviewed MongoDB user/authentication migration; do not delete the volume. The provided production Compose MongoDB is still standalone. Migrate to a properly authenticated replica set (including secure member authentication and backups), or use a managed replica set, before enabling transaction-dependent functionality. MongoDB authentication alone does not supply encryption in transit; enable TLS as appropriate.
 
-## 4. Repository Structure
+After a separately approved deployment, check `curl --fail https://YOUR_HOST/api/health`, verify the frontend responds, and perform an authenticated read and a controlled write/rollback on a dedicated smoke-test account and data. Deployment automation and these post-deployment smoke tests are not enabled until the target and credentials exist.
 
-```
-Student-management-system/
-├── .env.example              # Root Docker Compose environment template
-├── .gitignore                # Root Git ignore rules
-├── docker-compose.yml        # Multi-container orchestration definition
-├── README.md                 # Project and deployment documentation
-├── backend/
-│   ├── .dockerignore         # Docker context exclusions for backend
-│   ├── .env.example          # Backend environment variable template
-│   ├── .gitignore            # Backend-specific ignore rules
-│   ├── Dockerfile            # Production Node.js Alpine container image
-│   ├── package.json          # Backend dependencies and scripts
-│   ├── package-lock.json     # Backend locked dependency tree
-│   └── src/
-│       ├── models/
-│       │   └── User.js       # Mongoose User schema (auth)
-│       ├── routes/
-│       │   └── auth.js       # Register and Login routes
-│       └── server.js         # Express server & health check entrypoint
-├── frontend/
-│   ├── .dockerignore         # Docker context exclusions for frontend
-│   ├── .env.example          # Frontend environment variable template
-│   ├── .gitignore            # Frontend-specific ignore rules
-│   ├── Dockerfile            # Multi-stage production Nginx container image
-│   ├── index.html            # Single Page Application HTML root
-│   ├── nginx.conf            # Nginx server block, SPA fallback & reverse proxy
-│   ├── package.json          # Frontend dependencies and Vite build scripts
-│   ├── package-lock.json     # Frontend locked dependency tree
-│   ├── public/               # Public static assets & SVG icons
-│   └── src/
-│       ├── api/
-│       │   ├── client.js     # Unified HTTP client with dynamic proxy routing
-│       │   └── students.js   # Student CRUD service (dual mock / REST mode)
-│       ├── components/
-│       │   ├── dashboard.js  # Dashboard & student management UI controller
-│       │   └── navbar.js     # Dynamic navbar with auth state binding
-│       ├── state/
-│       │   └── auth.js       # Client authentication and JWT session state
-│       └── style.css         # Responsive UI design system styles
-└── frontend_phase2_backup/   # Phase 2 reference backup (preserved)
-```
+## Troubleshooting
 
----
-
-## 5. Docker Prerequisites
-
-Before running the application with Docker Compose, ensure the following are installed and running on your system:
-
-- **Docker Desktop** (version 24.0 or newer)
-  - Ensure Docker Desktop is launched and the Linux container engine is active.
-- **Docker Compose** (v2 or newer, bundled with Docker Desktop)
-- Minimum System Resources:
-  - 2 CPU cores
-  - 4 GB RAM available
-  - 5 GB free disk space
-
-To verify Docker is active:
-```bash
-docker --version
-docker-compose --version
-# or
-docker compose version
-```
-
----
-
-## 6. Environment Setup
-
-Copy the example environment files to configure runtime secrets:
-
-### Root Environment (Docker Compose)
-```bash
-cp .env.example .env
-```
-Key configuration settings in `.env`:
-- `JWT_SECRET`: A secure, random string (min. 32 characters) used to sign and verify authentication tokens.
-- `PORT`: Backend container port (default: `5000`).
-- `MONGODB_URI`: Internal connection string (`mongodb://mongodb:27017/student_management`).
-- `CLIENT_URL`: Allowed CORS origin (`http://localhost:5173`).
-
-### Backend Local Development
-If running the backend locally outside Docker:
-```bash
-cd backend
-cp .env.example .env
-```
-
-### Frontend Local Development
-If running Vite in local development mode:
-```bash
-cd frontend
-cp .env.example .env
-```
-
-> **Security Note**: Never commit `.env` files containing real production secrets to version control. All `.env` files are strictly excluded by `.gitignore`.
-
----
-
-## 7. Docker Image Build Instructions
-
-To build all container images without starting them:
-
-```bash
-docker-compose build
-# or
-docker compose build
-```
-
-To build a specific service image (e.g., frontend or backend):
-```bash
-docker-compose build frontend
-docker-compose build backend
-```
-
----
-
-## 8. Docker Compose Startup Instructions
-
-### Start All Services in Background (Detached Mode)
-```bash
-docker-compose up -d --build
-# or
-docker compose up -d --build
-```
-
-### Service Startup Order
-Docker Compose coordinates service startup using health checks:
-1. `mongodb` starts first. Its health check verifies that the MongoDB daemon is ready to receive queries using `mongosh --eval "db.adminCommand('ping')"`.
-2. `backend` starts once `mongodb` is healthy. Its health check verifies readiness via `wget -qO- http://127.0.0.1:5000/api/health`.
-3. `frontend` starts once `backend` is healthy, ensuring zero reverse proxy connection failures for incoming users.
-
----
-
-## 9. Application Access URLs
-
-Once containers are started:
-
-| Component | Target URL | Description |
-|-----------|------------|-------------|
-| **Frontend Application** | [http://localhost:5173](http://localhost:5173) | Production Nginx web interface & dashboard |
-| **Backend Health Endpoint** | [http://localhost:5173/api/health](http://localhost:5173/api/health) | Health status via Nginx reverse proxy |
-| **Direct Backend Health Check** | [http://localhost:5001/api/health](http://localhost:5001/api/health) | Direct backend port for developer debugging |
-| **MongoDB Database Port** | `localhost:27017` | Direct database connection (Compass / CLI) |
-
----
-
-## 10. Container Inspection Commands
-
-### Check Status of Running Services
-```bash
-docker-compose ps
-# or
-docker compose ps
-```
-
-### Inspect Container Health & Resource Usage
-```bash
-docker stats
-```
-
-### Inspect Container Top Processes
-```bash
-docker-compose top
-```
-
----
-
-## 11. Logs Commands
-
-### View Aggregated Logs (Follow Mode)
-```bash
-docker-compose logs -f
-```
-
-### View Backend Logs
-```bash
-docker-compose logs -f backend
-```
-
-### View Frontend Nginx Logs
-```bash
-docker-compose logs -f frontend
-```
-
-### View MongoDB Logs
-```bash
-docker-compose logs -f mongodb
-```
-
-### View Last 100 Lines of Logs
-```bash
-docker-compose logs --tail=100 backend
-```
-
----
-
-## 12. Stop and Restart Commands
-
-### Stop Running Containers (Preserves Database Data)
-```bash
-docker-compose stop
-```
-
-### Restart Containers
-```bash
-docker-compose restart
-```
-
-### Stop and Remove Containers, Networks
-```bash
-docker-compose down
-```
-
-> ⚠️ **CRITICAL WARNING**: Never execute `docker-compose down -v` unless you explicitly want to permanently delete all MongoDB database records and persistent volume storage.
-
----
-
-## 13. Database Persistence Explanation
-
-MongoDB data is stored in a dedicated named Docker volume:
-```yaml
-volumes:
-  mongodb_data:
-    driver: local
-```
-- In the container, the database directory `/data/db` is mounted directly from the `mongodb_data` volume.
-- When containers are stopped (`docker-compose stop`) or recreated (`docker-compose down && docker-compose up -d`), all stored collections, users, and student records remain intact.
-
----
-
-## 14. Troubleshooting
-
-### 1. Docker Desktop Engine Not Running
-- **Symptom**: `failed to connect to the docker API at npipe:////./pipe/docker_engine... The system cannot find the file specified.`
-- **Solution**: Open Docker Desktop from your Start menu / Applications. Wait until the status indicator in the bottom-left corner displays green ("Engine running") before executing `docker-compose up -d`.
-
-### 2. Port Conflict on Host Machine
-- **Symptom**: `Bind for 0.0.0.0:5173 failed: port is already allocated` or `port 27017 is already allocated`.
-- **Solution**: Check if local node or mongod processes are occupying the ports:
-  ```powershell
-  Get-NetTCPConnection -LocalPort 5173, 5001, 27017
-  ```
-  Terminate conflicting background processes or adjust host port mappings in `docker-compose.yml`.
-
-### 3. Nginx 502 Bad Gateway
-- **Symptom**: Accessing `http://localhost:5173/api/health` returns `502 Bad Gateway`.
-- **Solution**: Check backend container logs:
-  ```bash
-  docker-compose logs backend
-  ```
-  Ensure the backend container is healthy and connected to `student-network`.
-
-### 4. MongoDB Connection Failure
-- **Symptom**: Backend logs display `MongoDB connection failed`.
-- **Solution**: Verify MongoDB service health:
-  ```bash
-  docker-compose ps mongodb
-  docker-compose logs mongodb
-  ```
-
----
-
-## 15. Known Limitations
-
-1. **Student Records Storage**: The Phase 2 student CRUD interface currently operates with client-side state / mock data persistence in browser `localStorage`. Real backend database endpoints (`/api/students`) are reserved for backend implementation by the backend teammate. Once implemented, toggling `USE_MOCK_DATA = false` in `frontend/src/api/students.js` enables live REST API persistence without UI changes.
-2. **User Registration Security**: The `/api/auth/register` endpoint is currently enabled for initial administrator/staff provisioning. In an enterprise production deployment, this endpoint should be restricted to authenticated administrative roles.
+- Health returns 503: inspect `docker compose logs backend mongodb`, check the MongoDB URI, credentials, and database availability. Do not print secrets into logs or tickets.
+- Transactions fail: verify MongoDB is a replica set or sharded cluster, and that its advertised hostnames are reachable from the backend.
+- MongoDB authentication fails after enabling production settings: initialization variables do not modify an existing volume; migrate users explicitly.
+- CI fails on security scans: review `npm audit` output and update within compatible versions; do not use forced breaking upgrades blindly.
+- Buildx fails for an architecture: inspect the builder and install/register emulation or use native nodes for both requested platforms.
+- Missing accounts: initial administrator bootstrap and password reset are not yet implemented. Do not expose public registration to work around this limitation.

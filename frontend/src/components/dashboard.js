@@ -8,7 +8,10 @@ import {
   createStudent,
   updateStudent,
   deleteStudent,
+  USE_MOCK_DATA,
 } from '../api/students.js';
+import { request } from '../api/client.js';
+import { getCurrentUser } from '../state/auth.js';
 
 let currentSearch = '';
 let currentDepartment = '';
@@ -35,6 +38,7 @@ export function setupDashboard() {
           <span>+</span> Add New Student
         </button>
       </div>
+      ${USE_MOCK_DATA ? '<p role="status">Student directory is using local mock data; it is not connected to MongoDB.</p>' : ''}
 
       <!-- Quick Metrics Grid -->
       <div class="stats-grid">
@@ -259,7 +263,7 @@ export function setupDashboard() {
       const students = response.students || [];
 
       // Update Quick Metrics
-      updateStats(students);
+      await updateStats();
 
       if (students.length === 0) {
         tbody.innerHTML = `
@@ -286,7 +290,7 @@ export function setupDashboard() {
       tbody.innerHTML = students
         .map(
           (student) => `
-          <tr data-id="${student.id}">
+          <tr data-id="${escapeHtml(student.id)}">
             <td class="font-mono text-bold">${escapeHtml(student.studentId)}</td>
             <td>
               <div class="student-name-cell">
@@ -304,12 +308,12 @@ export function setupDashboard() {
             </td>
             <td style="text-align: right;">
               <div class="row-actions">
-                <button class="action-btn edit-btn" data-action="edit" data-id="${student.id}" title="Edit student">
+                <button class="action-btn edit-btn" data-action="edit" data-id="${escapeHtml(student.id)}" title="Edit student">
                   ✏️ Edit
                 </button>
-                <button class="action-btn delete-btn" data-action="delete" data-id="${student.id}" title="Delete student">
+                ${getCurrentUser()?.role === 'admin' ? `<button class="action-btn delete-btn" data-action="delete" data-id="${escapeHtml(student.id)}" title="Delete student">
                   🗑️
-                </button>
+                </button>` : ''}
               </div>
             </td>
           </tr>
@@ -353,7 +357,7 @@ export function setupDashboard() {
     }
   }
 
-  function updateStats(students) {
+  async function updateStats() {
     const totalEl = document.getElementById('statTotalStudents');
     const activeEl = document.getElementById('statActiveStudents');
     const inactiveEl = document.getElementById('statInactiveStudents');
@@ -361,15 +365,12 @@ export function setupDashboard() {
 
     if (!totalEl) return;
 
-    const total = students.length;
-    const active = students.filter((s) => s.status === 'Active').length;
-    const inactive = total - active;
-    const depts = new Set(students.map((s) => s.department)).size;
+    const { stats } = await request('/api/dashboard/stats');
 
-    totalEl.textContent = String(total);
-    activeEl.textContent = String(active);
-    inactiveEl.textContent = String(inactive);
-    deptEl.textContent = String(depts);
+    totalEl.textContent = String(stats.totalStudents);
+    activeEl.textContent = String(stats.activeStudents);
+    inactiveEl.textContent = String(stats.inactiveStudents);
+    deptEl.textContent = String(stats.departmentsWithStudents);
   }
 
   return {

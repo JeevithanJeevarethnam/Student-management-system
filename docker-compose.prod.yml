@@ -1,6 +1,6 @@
 services:
   frontend:
-    image: jeevithanjeevarethnam/student-frontend:latest
+    image: ${DOCKER_IMAGE_NAMESPACE:?Set DOCKER_IMAGE_NAMESPACE}/student-frontend:${IMAGE_TAG:?Set IMAGE_TAG to a tested commit tag}
     container_name: student-frontend
     restart: unless-stopped
     ports:
@@ -9,10 +9,10 @@ services:
       backend:
         condition: service_healthy
     networks:
-      - student-network
+      - frontend-network
 
   backend:
-    image: jeevithanjeevarethnam/student-backend:latest
+    image: ${DOCKER_IMAGE_NAMESPACE:?Set DOCKER_IMAGE_NAMESPACE}/student-backend:${IMAGE_TAG:?Set IMAGE_TAG to a tested commit tag}
     container_name: student-backend
     restart: unless-stopped
     ports:
@@ -20,9 +20,9 @@ services:
     environment:
       NODE_ENV: production
       PORT: 5000
-      MONGODB_URI: mongodb://mongodb:27017/student_management
+      MONGODB_URI: ${MONGODB_URI:?Set authenticated MONGODB_URI}
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
-      CLIENT_URL: http://localhost:5173
+      CLIENT_URL: ${CLIENT_URL:?Set CLIENT_URL to the public frontend origin}
     depends_on:
       mongodb:
         condition: service_healthy
@@ -33,26 +33,33 @@ services:
       retries: 5
       start_period: 10s
     networks:
-      - student-network
+      - frontend-network
+      - database-network
 
   mongodb:
     image: mongo:7
     container_name: student-mongodb
     restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_INITDB_ROOT_USERNAME:?Set MongoDB root username}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_INITDB_ROOT_PASSWORD:?Set MongoDB root password}
     volumes:
       - mongodb_data:/data/db
     healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      test: ["CMD-SHELL", "mongosh --quiet --host 127.0.0.1 --username \"$$MONGO_INITDB_ROOT_USERNAME\" --password \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval 'quit(db.adminCommand({ping: 1}).ok ? 0 : 1)' || exit 1"]
       interval: 10s
       timeout: 5s
       retries: 5
     networks:
-      - student-network
+      - database-network
 
 volumes:
   mongodb_data:
     driver: local
 
 networks:
-  student-network:
+  frontend-network:
     driver: bridge
+  database-network:
+    driver: bridge
+    internal: true
