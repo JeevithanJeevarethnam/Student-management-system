@@ -1,8 +1,13 @@
 pipeline {
     agent any
-    tools {
-    nodejs 'Node20'
-}
+        tools {
+        nodejs 'Node20'
+    }
+
+    environment {
+        NODE_HOME = tool('Node20')
+        PATH = "${NODE_HOME}/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/Users/rajjeevi/.docker/bin:/Users/rajjeevi/Desktop/Docker.app/Contents/Resources/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+    }
     options { skipDefaultCheckout(); disableConcurrentBuilds(); timestamps() }
     stages {
         stage('Checkout') {
@@ -12,19 +17,26 @@ pipeline {
             }
         }
         stage('Check Environment') {
-            steps {
-                sh '''
-                    set -eu
-                    node --version
-                    node -e 'if (Number(process.versions.node.split(".")[0]) !== 20) process.exit(1)'
-                    npm --version
-                    docker version
-                    docker compose version
-                    docker buildx version
-                    docker buildx inspect --bootstrap
-                '''
-            }
-        }
+    steps {
+        sh '''
+            set -eu
+
+            echo "Checking Node.js installation"
+            which node
+            node --version
+
+            node -e 'if (Number(process.versions.node.split(".")[0]) !== 20) process.exit(1)'
+
+            which npm
+            npm --version
+
+            docker version
+            docker compose version
+            docker buildx version
+            docker buildx inspect --bootstrap
+        '''
+    }
+}
         stage('Install Dependencies') {
             steps {
                 dir('backend') { sh 'npm ci' }
