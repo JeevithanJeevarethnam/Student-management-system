@@ -96,22 +96,66 @@ pipeline {
             }
         }
         stage('Push Docker Images') {
-            steps {
-                withCredentials([usernamePassword(credentialsId: 'docker-hub-creds', usernameVariable: 'DOCKER_USER', passwordVariable: 'DOCKER_TOKEN')]) {
-                    sh '''
-                        set +x
-                        set -eu
-                        export DOCKER_CONFIG="$(mktemp -d)"
-                        trap 'docker logout >/dev/null 2>&1 || true' EXIT
-                        printf '%s' "$DOCKER_TOKEN" | docker login -u "$DOCKER_USER" --password-stdin
-                        docker buildx build --platform linux/amd64,linux/arm64 -t "$DOCKER_USER/student-backend:$IMAGE_TAG" --push ./backend
-                        docker buildx build --platform linux/amd64,linux/arm64 -t "$DOCKER_USER/student-frontend:$IMAGE_TAG" --push ./frontend
-                        docker buildx imagetools inspect "$DOCKER_USER/student-backend:$IMAGE_TAG"
-                        docker buildx imagetools inspect "$DOCKER_USER/student-frontend:$IMAGE_TAG"
-                    '''
-                }
-            }
+    steps {
+        withCredentials([usernamePassword(
+            credentialsId: 'docker-hub-creds',
+            usernameVariable: 'DOCKER_USER',
+            passwordVariable: 'DOCKER_TOKEN'
+        )]) {
+            sh '''
+                set +x
+                set -eu
+                umask 077
+
+                ORIGINAL_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}"
+                export DOCKER_CONTEXT="$(docker context show)"
+
+                export DOCKER_CONFIG="$(mktemp -d)"
+                trap 'rm -rf "$DOCKER_CONFIG"' EXIT
+
+                ln -s "$ORIGINAL_CONFIG/cli-plugins" "$DOCKER_CONFIG/cli-plugins"
+                ln -s "$ORIGINAL_CONFIG/contexts" "$DOCKER_CONFIG/contexts"
+
+                node -e '
+                    const fs = require("fs");
+                    const auth = Buffer.from(
+                        process.env.DOCKER_USER + ":" +
+                        process.env.DOCKER_TOKEN
+                    ).toString("base64");
+
+                    fs.writeFileSync(
+                        process.env.DOCKER_CONFIG + "/config.json",
+                        JSON.stringify({
+                            auths: {
+                                "https://index.docker.io/v1/": { auth }
+                            }
+                        }),
+                        { mode: 0o600 }
+                    );
+                '
+
+                docker buildx version
+                docker buildx inspect --bootstrap
+
+                docker buildx build \
+                    --platform linux/amd64,linux/arm64 \
+                    -t "$DOCKER_USER/student-backend:$IMAGE_TAG" \
+                    --push ./backend
+
+                docker buildx build \
+                    --platform linux/amd64,linux/arm64 \
+                    -t "$DOCKER_USER/student-frontend:$IMAGE_TAG" \
+                    --push ./frontend
+
+                docker buildx imagetools inspect \
+                    "$DOCKER_USER/student-backend:$IMAGE_TAG"
+
+                docker buildx imagetools inspect \
+                    "$DOCKER_USER/student-frontend:$IMAGE_TAG"
+            '''
         }
+    }
+}
         stage('Deployment and Smoke Tests') {
             steps { echo 'Deployment disabled: configure an approved deployment target, credentials, replica-set MongoDB, and an explicit deployment workflow before enabling this stage.' }
         }
