@@ -1,26 +1,3 @@
-def updateGitHubStatus(String state) {
-    withCredentials([string(
-        credentialsId: 'github-ci-token',
-        variable: 'GITHUB_TOKEN'
-    )]) {
-        withEnv(["CI_STATE=${state}"]) {
-            sh '''
-                set +x
-
-                COMMIT_SHA=$(git rev-parse HEAD)
-
-                curl --fail --silent --show-error \
-                    -X POST \
-                    -H "Authorization: Bearer $GITHUB_TOKEN" \
-                    -H "Accept: application/vnd.github+json" \
-                    -H "Content-Type: application/json" \
-                    "https://api.github.com/repos/JeevithanJeevarethnam/Student-management-system/statuses/$COMMIT_SHA" \
-                    -d "{\\"state\\":\\"$CI_STATE\\",\\"context\\":\\"jenkins/ci\\",\\"description\\":\\"Jenkins CI build: $CI_STATE\\"}" \
-                    -o /dev/null
-            '''
-        }
-    }
-}
 pipeline {
     agent any
 
@@ -33,15 +10,13 @@ pipeline {
     PATH = "/Users/rajjeevi/.docker/bin:/Users/rajjeevi/Desktop/Docker.app/Contents/Resources/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 }
 
-    stage('Checkout') {
-    steps {
-        checkout scm
+    stages {
 
-        script {
-            updateGitHubStatus('pending')
+        stage('Checkout') {
+            steps {
+                checkout scm
+            }
         }
-    }
-}
 
         stage('Check Environment') {
             steps {
@@ -102,29 +77,12 @@ pipeline {
     }
 
     post {
-    success {
-        script {
-            updateGitHubStatus('success')
+        success {
+            echo 'CI build and Docker Hub publishing successful!'
         }
 
-        echo 'CI build and Docker Hub publishing successful!'
-    }
-
-    failure {
-        script {
-            if (env.GIT_COMMIT) {
-                updateGitHubStatus('failure')
-            }
-        }
-
-        echo 'Pipeline failed. Check console output.'
-    }
-
-    aborted {
-        script {
-            if (env.GIT_COMMIT) {
-                updateGitHubStatus('error')
-            }
+        failure {
+            echo 'Pipeline failed. Check console output.'
         }
     }
 }
