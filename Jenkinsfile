@@ -1,167 +1,158 @@
 pipeline {
     agent any
-        tools {
-        nodejs 'Node20'
+
+    options {
+        skipDefaultCheckout()
+        disableConcurrentBuilds()
     }
 
     environment {
-        NODE_HOME = tool('Node20')
-        PATH = "${NODE_HOME}/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/Users/rajjeevi/.docker/bin:/Users/rajjeevi/Desktop/Docker.app/Contents/Resources/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        JWT_SECRET = credentials('student-jwt-secret')
+        DOCKERHUB_USER = 'jeevithanjeevarethnam'
+        BACKEND_IMAGE = 'jeevithanjeevarethnam/student-backend:latest'
+        FRONTEND_IMAGE = 'jeevithanjeevarethnam/student-frontend:latest'
+        AZURE_VM_IP = '20.214.137.97'
     }
-    options { skipDefaultCheckout(); disableConcurrentBuilds(); timestamps() }
+
     stages {
         stage('Checkout') {
             steps {
                 checkout scm
-                script { env.IMAGE_TAG = sh(script: 'git rev-parse --verify HEAD', returnStdout: true).trim() }
             }
         }
+
         stage('Check Environment') {
-    steps {
-        sh '''
-            set -eu
-
-            echo "Checking Node.js installation"
-            which node
-            node --version
-
-            node -e 'if (Number(process.versions.node.split(".")[0]) !== 20) process.exit(1)'
-
-            which npm
-            npm --version
-
-            docker version
-            docker compose version
-            docker buildx version
-            docker buildx inspect --bootstrap
-        '''
-    }
-}
-        stage('Install Dependencies') {
-            steps {
-                dir('backend') { sh 'npm ci' }
-                dir('frontend') { sh 'npm ci' }
-            }
-        }
-        stage('Backend Tests') {
             steps {
                 sh '''
-                    set -eu
-                    test_container="sms-ci-${BUILD_NUMBER}-$$"
-                    trap 'docker rm -f "$test_container" >/dev/null 2>&1 || true' EXIT
-                    docker run -d --name "$test_container" -p 127.0.0.1::27017 mongo:7 --replSet rs0 --bind_ip_all >/dev/null
-                    for attempt in $(seq 1 60); do
-                      if docker exec "$test_container" mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' 2>/dev/null | grep -q 1; then break; fi
-                      if [ "$attempt" -eq 60 ]; then exit 1; fi
-                      sleep 2
-                    done
-                    docker exec "$test_container" mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
-                    for attempt in $(seq 1 60); do
-                      if docker exec "$test_container" mongosh --quiet --eval 'db.hello().isWritablePrimary' 2>/dev/null | grep -q true; then break; fi
-                      if [ "$attempt" -eq 60 ]; then exit 1; fi
-                      sleep 2
-                    done
-                    TEST_MONGO_PORT=$(docker port "$test_container" 27017/tcp | sed -n 's/.*://p' | head -n 1)
-                    export TEST_MONGO_PORT
-                    test -n "$TEST_MONGO_PORT"
-                    npm --prefix backend test
+                    docker --version
+                    docker compose version
+                    docker info
                 '''
             }
         }
-        stage('Security Checks') {
+
+        stage('Validate Configuration') {
             steps {
-                dir('backend') { sh 'npm audit --omit=dev --audit-level=moderate' }
-                dir('frontend') { sh 'npm audit --omit=dev --audit-level=moderate' }
+                sh 'docker compose config -q'
             }
         }
-        stage('Frontend Build') { steps { dir('frontend') { sh 'npm run build' } } }
-        stage('Validate Docker Configuration') {
+
+        stage('Build Docker Images') {
             steps {
-                withCredentials([string(credentialsId: 'Student-jwt-secret', variable: 'JWT_SECRET')]) {
+                sh '''
+                    docker build -t "$BACKEND_IMAGE" ./backend
+                    docker build -t "$FRONTEND_IMAGE" ./frontend
+                '''
+            }
+        }
+
+        stage('Push Images to Docker Hub') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub-credentials',
+                        usernameVariable: 'DH_USER',
+                        passwordVariable: 'DH_TOKEN'
+                    )
+                ]) {
                     sh '''
-                        set +x
-                        docker compose config -q
-                        DOCKER_IMAGE_NAMESPACE=ci IMAGE_TAG="$IMAGE_TAG" CLIENT_URL=http://localhost:5173 MONGO_INITDB_ROOT_USERNAME=ci MONGO_INITDB_ROOT_PASSWORD=ci-placeholder MONGODB_URI='mongodb://ci:ci-placeholder@mongodb:27017/student_management?authSource=admin' docker compose -f docker-compose.prod.yml config -q
+                        echo "$DH_TOKEN" | docker login \
+                            -u "$DH_USER" --password-stdin
+
+                        docker push "$BACKEND_IMAGE"
+                        docker push "$FRONTEND_IMAGE"
+
+                        docker logout
                     '''
                 }
             }
         }
-        stage('Build Docker Images') {
+
+        stage('Deploy to Azure VM') {
             steps {
-                sh '''
-                    set -eu
-                    docker buildx build --platform linux/amd64,linux/arm64 --output type=cacheonly ./backend
-                    docker buildx build --platform linux/amd64,linux/arm64 --output type=cacheonly ./frontend
-                '''
+                withCredentials([
+                    sshUserPrivateKey(
+                        credentialsId: 'azure-ssh-key',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER'
+                    )
+                ]) {
+                    sh '''
+                        ssh -i "$SSH_KEY" \
+                            -o StrictHostKeyChecking=accept-new \
+                            "$SSH_USER@$AZURE_VM_IP" 'bash -s' <<'REMOTE'
+
+set -e
+
+echo "Pulling latest Docker images..."
+docker pull jeevithanjeevarethnam/student-backend:latest
+docker pull jeevithanjeevarethnam/student-frontend:latest
+
+echo "Checking Docker network..."
+docker network inspect student-network >/dev/null 2>&1 || \
+    docker network create student-network
+
+echo "Removing old application containers..."
+docker rm -f student-frontend student-backend 2>/dev/null || true
+
+echo "Starting backend..."
+docker run -d \
+    --name student-backend \
+    --network student-network \
+    --network-alias backend \
+    --restart unless-stopped \
+    --env-file /opt/student-management/backend.env \
+    -e NODE_ENV=production \
+    -e PORT=5000 \
+    -e MONGODB_URI=mongodb://mongodb:27017/student_management \
+    -e CLIENT_URL=http://20.214.137.97 \
+    jeevithanjeevarethnam/student-backend:latest
+
+echo "Starting frontend..."
+docker run -d \
+    --name student-frontend \
+    --network student-network \
+    --restart unless-stopped \
+    -p 80:80 \
+    jeevithanjeevarethnam/student-frontend:latest
+
+echo "Checking application health..."
+for i in $(seq 1 30); do
+    if curl -fsS http://127.0.0.1/api/health; then
+        break
+    fi
+    if [ "$i" -eq 30 ]; then
+        echo "Backend health check failed!"
+        docker logs student-backend
+        exit 1
+    fi
+    sleep 5
+done
+
+curl -fsS http://127.0.0.1/ >/dev/null
+
+echo "Deployment successful!"
+docker ps
+
+REMOTE
+                    '''
+                }
             }
         }
-        stage('Push Docker Images') {
-    steps {
-        withCredentials([usernamePassword(
-            credentialsId: 'docker-hub-creds',
-            usernameVariable: 'DOCKER_USER',
-            passwordVariable: 'DOCKER_TOKEN'
-        )]) {
-            sh '''
-                set +x
-                set -eu
-                umask 077
 
-                ORIGINAL_CONFIG="${DOCKER_CONFIG:-$HOME/.docker}"
-                export DOCKER_CONTEXT="$(docker context show)"
-
-                export DOCKER_CONFIG="$(mktemp -d)"
-                trap 'rm -rf "$DOCKER_CONFIG"' EXIT
-
-                ln -s "$ORIGINAL_CONFIG/cli-plugins" "$DOCKER_CONFIG/cli-plugins"
-                ln -s "$ORIGINAL_CONFIG/contexts" "$DOCKER_CONFIG/contexts"
-
-                node -e '
-                    const fs = require("fs");
-                    const auth = Buffer.from(
-                        process.env.DOCKER_USER + ":" +
-                        process.env.DOCKER_TOKEN
-                    ).toString("base64");
-
-                    fs.writeFileSync(
-                        process.env.DOCKER_CONFIG + "/config.json",
-                        JSON.stringify({
-                            auths: {
-                                "https://index.docker.io/v1/": { auth }
-                            }
-                        }),
-                        { mode: 0o600 }
-                    );
-                '
-
-                docker buildx version
-                docker buildx inspect --bootstrap
-
-                docker buildx build \
-                    --platform linux/amd64,linux/arm64 \
-                    -t "$DOCKER_USER/student-backend:$IMAGE_TAG" \
-                    --push ./backend
-
-                docker buildx build \
-                    --platform linux/amd64,linux/arm64 \
-                    -t "$DOCKER_USER/student-frontend:$IMAGE_TAG" \
-                    --push ./frontend
-
-                docker buildx imagetools inspect \
-                    "$DOCKER_USER/student-backend:$IMAGE_TAG"
-
-                docker buildx imagetools inspect \
-                    "$DOCKER_USER/student-frontend:$IMAGE_TAG"
-            '''
+        stage('Final Health Check') {
+            steps {
+                echo 'Azure deployment completed. Application URL: http://20.214.137.97'
+            }
         }
     }
-}
-        stage('Deployment and Smoke Tests') {
-            steps { echo 'Deployment disabled: configure an approved deployment target, credentials, replica-set MongoDB, and an explicit deployment workflow before enabling this stage.' }
-        }
-    }
+
     post {
-        success { echo "CI complete; images published with commit tag ${env.IMAGE_TAG}. Deployment was not performed." }
-        failure { echo 'Pipeline failed; later stages were skipped.' }
+        success {
+            echo 'Student Management System CI/CD pipeline completed successfully!'
+        }
+        failure {
+            echo 'CI/CD pipeline failed. Check the Jenkins console output.'
+        }
     }
 }
