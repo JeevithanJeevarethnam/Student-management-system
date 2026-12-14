@@ -7,61 +7,34 @@ pipeline {
     }
 
     environment {
-        JWT_SECRET = credentials('student-jwt-secret')
+        AZURE_VM_IP = '20.214.137.97'
         BACKEND_IMAGE = 'jeevithanjeevarethnam/student-backend:latest'
         FRONTEND_IMAGE = 'jeevithanjeevarethnam/student-frontend:latest'
-        AZURE_VM_IP = '20.214.137.97'
     }
 
     stages {
+
         stage('Checkout') {
             steps {
                 checkout scm
+                echo 'GitHub source code checked out successfully.'
             }
         }
 
-        stage('Check Environment') {
-            steps {
-                sh '''
-                    docker --version
-                    docker compose version
-                    docker info
-                '''
-            }
-        }
-
-        stage('Validate Configuration') {
-            steps {
-                sh 'docker compose config -q'
-            }
-        }
-
-        stage('Build Docker Images') {
-            steps {
-                sh '''
-                    docker build -t "$BACKEND_IMAGE" ./backend
-                    docker build -t "$FRONTEND_IMAGE" ./frontend
-                '''
-            }
-        }
-
-        stage('Push Images to Docker Hub') {
+        stage('Check SSH Connection') {
             steps {
                 withCredentials([
-                    usernamePassword(
-                        credentialsId: 'dockerhub-credentials',
-                        usernameVariable: 'DH_USER',
-                        passwordVariable: 'DH_TOKEN'
+                    sshUserPrivateKey(
+                        credentialsId: 'azure-ssh-key',
+                        keyFileVariable: 'SSH_KEY',
+                        usernameVariable: 'SSH_USER'
                     )
                 ]) {
                     sh '''
-                        echo "$DH_TOKEN" | docker login \
-                            -u "$DH_USER" --password-stdin
-
-                        docker push "$BACKEND_IMAGE"
-                        docker push "$FRONTEND_IMAGE"
-
-                        docker logout
+                        ssh -i "$SSH_KEY" \
+                            -o StrictHostKeyChecking=accept-new \
+                            "$SSH_USER@$AZURE_VM_IP" \
+                            "echo Azure VM connection successful"
                     '''
                 }
             }
@@ -83,18 +56,26 @@ pipeline {
 
 set -e
 
-echo "Pulling latest Docker images..."
+echo "Pulling latest images..."
+
 docker pull jeevithanjeevarethnam/student-backend:latest
 docker pull jeevithanjeevarethnam/student-frontend:latest
 
 echo "Checking Docker network..."
+
 docker network inspect student-network >/dev/null 2>&1 || \
     docker network create student-network
 
+echo "Checking MongoDB container..."
+
+docker ps --filter name=student-mongodb --format '{{.Names}}' | grep -q student-mongodb
+
 echo "Removing old application containers..."
+
 docker rm -f student-frontend student-backend 2>/dev/null || true
 
 echo "Starting backend..."
+
 docker run -d \
     --name student-backend \
     --network student-network \
@@ -108,6 +89,7 @@ docker run -d \
     jeevithanjeevarethnam/student-backend:latest
 
 echo "Starting frontend..."
+
 docker run -d \
     --name student-frontend \
     --network student-network \
@@ -123,7 +105,7 @@ for i in $(seq 1 30); do
     fi
 
     if [ "$i" -eq 30 ]; then
-        echo "Backend health check failed!"
+        echo "Health check failed!"
         docker logs student-backend
         exit 1
     fi
@@ -134,6 +116,7 @@ done
 curl -fsS http://127.0.0.1/ >/dev/null
 
 echo "Deployment successful!"
+
 docker ps
 
 REMOTE
@@ -144,7 +127,7 @@ REMOTE
 
         stage('Final Health Check') {
             steps {
-                echo 'Azure deployment completed!'
+                echo 'Azure deployment completed successfully!'
                 echo 'Application URL: http://20.214.137.97'
             }
         }
@@ -152,11 +135,11 @@ REMOTE
 
     post {
         success {
-            echo 'Student Management System CI/CD pipeline completed successfully!'
+            echo 'Student Management System CD pipeline completed successfully!'
         }
 
         failure {
-            echo 'CI/CD pipeline failed. Check Jenkins console output.'
+            echo 'Deployment failed. Check Console Output.'
         }
     }
 }
