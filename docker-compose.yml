@@ -12,22 +12,21 @@ services:
       backend:
         condition: service_healthy
     networks:
-      - student-network
+      - frontend-network
 
+  
   backend:
     build:
       context: ./backend
       dockerfile: Dockerfile
     container_name: student-backend
     restart: unless-stopped
-    expose:
-      - "5000"
-   ports:
-  - "5001:5000"
-environment:
-  NODE_ENV: production
-  PORT: 5000
-  MONGODB_URI: mongodb://mongodb:27017/student_management
+    ports:
+      - "5001:5000"
+    environment:
+      NODE_ENV: production
+      PORT: 5000
+      MONGODB_URI: mongodb://mongodb:27017/student_management
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env}
       CLIENT_URL: http://localhost:5173
     depends_on:
@@ -40,14 +39,16 @@ environment:
       retries: 5
       start_period: 10s
     networks:
-      - student-network
+      - frontend-network
+      - database-network
+
 
   mongodb:
     image: mongo:7
     container_name: student-mongodb
     restart: unless-stopped
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongodb_data:/data/db
     healthcheck:
@@ -57,12 +58,15 @@ environment:
       retries: 5
       start_period: 10s
     networks:
-      - student-network
+      - database-network
 
 volumes:
   mongodb_data:
     driver: local
 
 networks:
-  student-network:
+  frontend-network:
     driver: bridge
+  database-network:
+    driver: bridge
+    internal: true

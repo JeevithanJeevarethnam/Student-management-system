@@ -4,7 +4,7 @@
  */
 
 import './style.css';
-import { onAuthStateChanged, login, isAuthenticated } from './state/auth.js';
+import { onAuthStateChanged, login, isAuthenticated, validateSession } from './state/auth.js';
 import { setupNavbar } from './components/navbar.js';
 import { setupDashboard } from './components/dashboard.js';
 
@@ -163,4 +163,8 @@ heroLearnMoreBtn?.addEventListener('click', () => {
 onAuthStateChanged((authState) => {
   renderNavbar(authState);
   renderViewState(authState);
+});
+
+validateSession().catch((error) => {
+  if (error.status !== 401) showLoginModal(error.message || 'Unable to validate your session.');
 });

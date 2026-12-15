@@ -9,6 +9,7 @@ const TOKEN_KEY = 'authToken';
 const USER_KEY = 'currentUser';
 
 const listeners = new Set();
+let sessionValidated = false;
 
 function notifyListeners() {
   const authState = {
@@ -40,7 +41,7 @@ export function getCurrentUser() {
 
 export function isAuthenticated() {
   const token = getToken();
-  return Boolean(token && token.trim().length > 0);
+  return Boolean(sessionValidated && token && token.trim().length > 0);
 }
 
 export async function login(username, password) {
@@ -52,6 +53,7 @@ export async function login(username, password) {
   if (response.token && response.user) {
     localStorage.setItem(TOKEN_KEY, response.token);
     localStorage.setItem(USER_KEY, JSON.stringify(response.user));
+    sessionValidated = true;
     notifyListeners();
   }
 
@@ -59,8 +61,17 @@ export async function login(username, password) {
 }
 
 export function logout() {
+  sessionValidated = false;
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(USER_KEY);
+  notifyListeners();
+}
+
+export async function validateSession() {
+  if (!getToken()) return;
+  const response = await request('/api/auth/me');
+  localStorage.setItem(USER_KEY, JSON.stringify(response.user));
+  sessionValidated = true;
   notifyListeners();
 }
 
